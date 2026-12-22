@@ -1,0 +1,40 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+
+  // Cloudflare Workers Builds 在仓库根目录执行 `npx wrangler versions upload`，
+  // 而 Worker 的权威配置在 apps/api/wrangler.jsonc。Wrangler 只从 cwd 向上查找配置，
+  // 不会自动进入 apps/api，所以这里提供一份根目录等价配置，路径按根目录重写。
+  // 修改 bindings / vars / 兼容性日期时，务必同步 apps/api/wrangler.jsonc。
+  "name": "minelink-b2b",
+  "main": "apps/api/src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "apps/web/dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "minelink-db",
+      "database_id": "dd079fc1-6c86-41e4-b1fb-c0b8ad37fc67",
+      "migrations_dir": "apps/api/migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "IMAGES",
+      "bucket_name": "minelink-images"
+    }
+  ],
+  "vars": {
+    "MAIL_FROM": "Minelink B2B <noreply@example.com>",
+    "MAIL_TO": "sales@example.com",
+    "SITE_URL": "https://www.b2b.ssyin033.top"
+  }
+}
