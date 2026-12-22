@@ -50,7 +50,8 @@ export function SiteProvider({
   // 避免广告脚本与首屏 Hero、React 启动竞争移动端带宽和主线程。
   useEffect(() => {
     let alive = true;
-    let timer = 0;
+    // 同上：兼容 DOM 与 Node 两套 @types 下的 setTimeout 返回类型。
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
     const loadAds = () => {
       getAdsConfig()
@@ -81,7 +82,7 @@ export function SiteProvider({
     return () => {
       alive = false;
       window.removeEventListener('load', schedule);
-      if (timer) window.clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
     };
   }, []);
 

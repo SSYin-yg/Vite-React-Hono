@@ -37,7 +37,9 @@ function Shell({ lang }: { lang: Lang }) {
   const [contactReady, setContactReady] = useState(false);
 
   useEffect(() => {
-    let timer = 0;
+    // 用 ReturnType 而非 number：浏览器里 setTimeout 返回 number，
+    // 但 @types/node 存在时返回 NodeJS.Timeout，写死 number 会在 CI 上编译失败。
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () => setContactReady(true);
 
     if ('requestIdleCallback' in window) {
@@ -47,7 +49,7 @@ function Shell({ lang }: { lang: Lang }) {
     }
 
     return () => {
-      if (timer) window.clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
     };
   }, []);
 
