@@ -15,7 +15,15 @@ type IntroBlock = { title_zh?: string; title_en?: string; body_zh?: string; body
 
 const app = new Hono<{ Bindings: Bindings }>();
 
-const STATIC_PAGES: Record<string, { zhTitle: string; enTitle: string; zhDesc: string; enDesc: string; zhBody: string; enBody: string }> = {
+// 静态/营销页的中英双语文案。prerender.ts 复用同一份数据做边缘预渲染，
+// 保证 HTML 头、Markdown 镜像和 ai-catalog 三处标题/描述始终一致。
+export type StaticPageMeta = {
+  zhTitle: string; enTitle: string;
+  zhDesc: string; enDesc: string;
+  zhBody: string; enBody: string;
+};
+
+export const STATIC_PAGES: Record<string, StaticPageMeta> = {
   '/': { zhTitle: '矿联矿机 | 矿用设备一站式采购平台', enTitle: 'Minelink Equipment | Mining Equipment Sourcing Platform', zhDesc: '面向全球矿业客户的 B2B 矿山机械采购与服务平台。', enDesc: 'A B2B mining equipment sourcing and service platform for global mining customers.', zhBody: '提供破碎、筛分、洗砂、输送及相关设备信息，支持设备选型、技术资料查询与询盘。', enBody: 'Provides crushing, screening, washing, conveying and related mining equipment information with selection, technical information and inquiry support.' },
   '/equipment': { zhTitle: '矿山设备中心 | 矿联矿机', enTitle: 'Mining Equipment Catalog | Minelink Equipment', zhDesc: '矿山破碎、筛分、洗砂、输送及相关设备目录。', enDesc: 'Catalog of mining crushing, screening, washing, conveying and related equipment.', zhBody: '可按类别和关键词浏览公开设备，并进入单独详情页查看参数、型号表、产品介绍和询盘入口。', enBody: 'Browse published equipment by category or keyword, then open a detail page for specifications, model tables, product information and inquiry access.' },
   '/solutions': { zhTitle: '行业方案 | 矿联矿机', enTitle: 'Industry Solutions | Minelink Equipment', zhDesc: '针对破碎、筛分、制砂和物料处理场景的设备组合参考。', enDesc: 'Equipment combination guidance for crushing, screening, sand making and material handling applications.', zhBody: '按典型应用场景组织设备组合，并链接到相关设备详情。', enBody: 'Organizes equipment combinations around common applications and links to related equipment detail pages.' },
@@ -30,7 +38,7 @@ const STATIC_PAGES: Record<string, { zhTitle: string; enTitle: string; zhDesc: s
   '/terms': { zhTitle: '服务条款 | 矿联矿机', enTitle: 'Terms of Service | Minelink Equipment', zhDesc: '网站与业务服务相关条款。', enDesc: 'Terms related to the website and business services.', zhBody: '说明网站使用与相关业务服务的基本条款。', enBody: 'Describes the basic terms for website use and related business services.' },
 };
 
-const siteUrl = (c: Ctx): string => (c.env.SITE_URL ?? 'https://www.b2b-ssyin033.top').replace(/\/+$/, '');
+const siteUrl = (c: Ctx): string => (c.env.SITE_URL ?? 'https://www.b2b.ssyin033.top').replace(/\/+$/, '');
 const parseJson = <T,>(v: unknown, fallback: T): T => { try { return typeof v === 'string' ? JSON.parse(v) as T : ((v ?? fallback) as T); } catch { return fallback; } };
 const clean = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim();
 const md = (v: unknown): string => clean(v).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\[/g, '\\[').replace(/\]/g, '\\]');
@@ -93,19 +101,96 @@ const aiCatalogJson = (c: Ctx, body: unknown) => c.body(JSON.stringify(body), 20
   'Cache-Control':'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400',
 });
 
-function airId(namespace: string, id: string): string {
+function airId(namespace: string, id: string, host: string): string {
   const safe = clean(id).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'item';
-  return 'urn:air:b2b-ssyin033.top:' + namespace + ':' + safe;
+  return 'urn:air:' + host + ':' + namespace + ':' + safe;
 }
 
-function pageQueries(title: string, lang: Lang): string[] {
-  return lang === 'zh'
-    ? [`查看${title}的资料`, `如何选购${title}？`]
-    : [`Find information about ${title}`, `How do I select ${title}?`];
+// 真实买家检索意图。不要用模板拼接（「如何选购<X>？」会生成「如何选购关于我们？」这类无意义查询），
+// 每个页面的 representativeQueries 都要能对应一个采购方真会输入的问题。
+const PAGE_QUERIES: Record<string, { zh: string[]; en: string[] }> = {
+  '/': {
+    zh: ['矿山破碎筛分设备 一站式采购 平台', '矿山机械 出口 供应商 破碎 筛分 洗砂'],
+    en: ['mining crushing screening equipment supplier China', 'B2B mining equipment sourcing platform'],
+  },
+  '/equipment': {
+    zh: ['矿山破碎筛分设备 型号 参数 目录', '颚式破碎机 圆锥破碎机 移动破碎站 厂家'],
+    en: ['mining crusher screen catalog with specifications', 'jaw cone impact crusher models and specs'],
+  },
+  '/solutions': {
+    zh: ['砂石骨料生产线 配置 方案 处理能力', '机制砂生产线 设备组合 配置'],
+    en: ['aggregate crushing plant configuration', 'sand making plant equipment combination'],
+  },
+  '/support': {
+    zh: ['矿山设备 采购 流程 验货 交付 售后', '破碎设备 采购 支持 服务'],
+    en: ['mining equipment procurement inspection delivery support'],
+  },
+  '/support/equipment-selection': {
+    zh: ['破碎机 选型 处理量 物料硬度 进料粒度', '移动破碎站 怎么选 多大产能'],
+    en: ['how to choose a crusher for my quarry capacity', 'crusher selection by material and feed size'],
+  },
+  '/support/inspection-delivery': {
+    zh: ['设备 出厂 验货 标准 流程', '矿山机械 发运 包装 安装 验收'],
+    en: ['equipment factory inspection checklist before shipment'],
+  },
+  '/support/after-sales': {
+    zh: ['破碎机 安装 调试 售后 保修', '矿山设备 技术支持 培训'],
+    en: ['crusher installation commissioning after-sales warranty'],
+  },
+  '/support/spare-parts': {
+    zh: ['破碎机 衬板 锤头 备件 寿命 材质', '耐磨件 颚板 轧臼壁 供货'],
+    en: ['crusher liner hammer wear parts life and material'],
+  },
+  '/about': {
+    zh: ['矿联矿机 MINELINK EQUIPMENT 公司 介绍', '矿山机械 出口 厂家 破碎设备'],
+    en: ['MINELINK EQUIPMENT mining machinery company profile'],
+  },
+  '/faq': {
+    zh: ['矿山设备 采购 常见问题 交期 付款方式', '破碎机 质保 交期 定制'],
+    en: ['mining equipment buying FAQ lead time payment terms'],
+  },
+  '/privacy': { zh: ['网站 隐私政策 信息处理'], en: ['website privacy policy'] },
+  '/terms': { zh: ['网站 服务条款'], en: ['website terms of service'] },
+};
+
+function pageQueries(path: string, title: string, lang: Lang): string[] {
+  const q = PAGE_QUERIES[path];
+  if (q) return lang === 'zh' ? q.zh : q.en;
+  return lang === 'zh' ? [title] : [title];
+}
+
+const CATEGORY_QUERIES: Record<string, { zh: string[]; en: string[] }> = {
+  mobile: {
+    zh: ['履带式移动破碎站 处理能力 参数', '移动破碎站 和 固定生产线 怎么选'],
+    en: ['tracked mobile crushing station throughput specs', 'mobile vs stationary crushing plant cost'],
+  },
+  crushing: {
+    zh: ['破碎机 进料粒度 处理能力 参数', '破碎机 选型 物料硬度 产量'],
+    en: ['crusher feed size capacity specifications', 'which crusher for hard rock vs limestone'],
+  },
+  screening: {
+    zh: ['振动筛 筛分能力 筛孔 参数', '圆形振动筛 直线振动筛 区别'],
+    en: ['vibrating screen capacity deck size specs'],
+  },
+  washing: {
+    zh: ['洗砂机 轮斗 螺旋 细砂回收 参数', '制砂 洗砂 脱水 设备 配置'],
+    en: ['sand washer wheel spiral dewatering screen specs'],
+  },
+  parts: {
+    zh: ['破碎机 衬板 锤头 材质 寿命', '耐磨备件 适配机型 供货周期'],
+    en: ['crusher wear parts material life compatibility'],
+  },
+};
+
+function productQueries(name: string, category: string, lang: Lang): string[] {
+  const q = CATEGORY_QUERIES[clean(category)];
+  const base = q ? (lang === 'zh' ? q.zh : q.en) : (lang === 'zh' ? [`${name} 参数`] : [`${name} specifications`]);
+  return lang === 'zh' ? [`${name} 参数 规格`, ...base] : [`${name} specs`, ...base];
 }
 
 function buildAiCatalog(c: Ctx, lang: Lang, rows: EquipmentRow[]) {
   const base = siteUrl(c);
+  const host = base.replace(/^https?:\/\//, '');
   const prefix = lang === 'en' ? '/en' : '';
   const hostName = lang === 'zh' ? '矿联矿机' : 'Minelink Equipment';
 
@@ -117,14 +202,14 @@ function buildAiCatalog(c: Ctx, lang: Lang, rows: EquipmentRow[]) {
     const pageId = canonical === '/' ? 'home' : canonical.replace(/^\/+|\/+$/g, '').replace(/\//g, ':');
 
     return {
-      identifier: airId('page', pageId),
+      identifier: airId('page', pageId, host),
       displayName: title,
       type: 'text/markdown',
       url: base + mdPath(canonical),
       description,
       tags: [lang, 'website', canonical === '/' ? 'home' : 'public-page'],
       capabilities: ['website-information', 'content-discovery'],
-      representativeQueries: pageQueries(title, lang),
+      representativeQueries: pageQueries(path, title, lang),
       metadata: {
         language: lang,
         htmlUrl: base + canonical,
@@ -145,16 +230,15 @@ function buildAiCatalog(c: Ctx, lang: Lang, rows: EquipmentRow[]) {
     const htmlUrl = base + prefix + '/equipment/' + encodeURIComponent(id);
 
     return {
-      identifier: airId('equipment', id),
+      identifier: airId('equipment', id, host),
       displayName: name,
       type: 'text/markdown',
       url: mdUrl,
       description: description || (lang === 'zh' ? '矿山机械设备产品资料。' : 'Mining equipment product information.'),
       tags: [lang, 'mining-equipment', category],
       capabilities: ['product-information', 'equipment-selection', 'technical-specifications'],
-      representativeQueries: lang === 'zh'
-        ? [`查看${name}的规格参数`, `如何选择${name}？`]
-        : [`What are the specifications of ${name}?`, `How do I select ${name}?`],
+      // 按品类给出真实选型/比价意图，而不是「如何选择<X>？」模板
+      representativeQueries: productQueries(name, category, lang),
       metadata: {
         language: lang,
         productId: id,
@@ -189,7 +273,7 @@ for (const p of Object.keys(STATIC_PAGES)) {
 }
 
 const EQUIPMENT_SQL = 'SELECT id, name_cn, name_en, category, desc_cn, desc_en, features_cn, features_en, specs, model_tables, intro, seo_title_cn, seo_title_en, seo_desc_cn, seo_desc_en FROM equipment WHERE id = ? AND published = 1';
-const equipmentMd = async (c: Ctx, lang: Lang) => { const slug=c.req.param('slug').replace(/\.md$/,''); const row=await c.env.DB.prepare(EQUIPMENT_SQL).bind(slug).first<EquipmentRow>(); return row ? markdown(c,equipmentMarkdown(c,row,lang)) : c.notFound(); };
+const equipmentMd = async (c: Ctx, lang: Lang) => { const slug=(c.req.param('slug') ?? '').replace(/\.md$/,''); const row=await c.env.DB.prepare(EQUIPMENT_SQL).bind(slug).first<EquipmentRow>(); return row ? markdown(c,equipmentMarkdown(c,row,lang)) : c.notFound(); };
 app.get('/equipment/:slug{[a-z0-9]+(?:-[a-z0-9]+)*\\.md}', c => equipmentMd(c,'zh'));
 app.get('/en/equipment/:slug{[a-z0-9]+(?:-[a-z0-9]+)*\\.md}', c => equipmentMd(c,'en'));
 
