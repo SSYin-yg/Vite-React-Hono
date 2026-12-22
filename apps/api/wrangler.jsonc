@@ -1,5 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
+  // 本地 dev / `npm run deploy` 使用本文件；Cloudflare Workers Builds 在仓库根目录
+  // 执行 `npx wrangler versions upload`，因此根目录另有一份等价的 wrangler.jsonc。
+  // 修改 bindings / vars / 兼容性日期时，请同步两份配置。
   "name": "minelink-b2b",
   "main": "src/index.ts",
   "compatibility_date": "2026-09-01",

@@ -1,0 +1,14 @@
+# security.txt — https://www.b2b.ssyin033.top/.well-known/security.txt
+# RFC 9116. 部署前请补上专用安全联系邮箱（见下方 Contact 备注）。
+
+Contact: https://www.b2b.ssyin033.top/support
+# TODO: 补一个专职安全邮箱，例如 security@<your-domain>，优先级高于上面的网页表单：
+# Contact: mailto:security@<your-domain>
+
+Expires: 2027-12-22T00:00:00.000Z
+Preferred-Languages: zh-CN, en
+Canonical: https://www.b2b.ssyin033.top/.well-known/security.txt
+Policy: https://www.b2b.ssyin033.top/privacy
+
+# 该站点为 B2B 矿山设备采购平台，提供设备询盘表单。
+# 漏洞报告请通过上方渠道提交；我们不会对善意的安全研究采取法律行动。

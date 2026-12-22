@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Minelink Equipment">
+  <rect width="64" height="64" rx="14" fill="#1a2e4a"/>
+  <!-- 破碎/矿石几何标记：两块咬合的岩块 -->
+  <path d="M14 42 L26 18 L38 42 Z" fill="#e8b33c"/>
+  <path d="M30 42 L40 22 L50 42 Z" fill="#f0c96a" opacity="0.92"/>
+  <rect x="12" y="45" width="40" height="5" rx="2.5" fill="#e8b33c"/>
+</svg>

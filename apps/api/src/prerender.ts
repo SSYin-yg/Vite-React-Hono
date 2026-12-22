@@ -8,6 +8,7 @@
  */
 
 import type { Context } from 'hono';
+import { STATIC_PAGES, type StaticPageMeta } from './routes/llms';
 
 type Bindings = {
   DB: D1Database;
@@ -25,7 +26,7 @@ type Lang = 'zh' | 'en';
 
 export const SSR_DATA_ID = 'ssr-equipment';
 
-const SITE_URL_FALLBACK = 'https://minelink.example.com';
+const SITE_URL_FALLBACK = 'https://www.b2b.ssyin033.top';
 const BRAND: Record<Lang, string> = { zh: '矿联矿机', en: 'Minelink Equipment' };
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -91,6 +92,11 @@ const jsonForScript = (o: unknown): string =>
 const pick = (zh: unknown, en: unknown, lang: Lang): string =>
   String((lang === 'zh' ? (zh ?? '') : (en ?? '')) ?? '').trim();
 
+const clean = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim();
+
+const specKey = (s: { k_zh?: string; k_en?: string } | null | undefined, lang: Lang): string =>
+  String((lang === 'zh' ? s?.k_zh : s?.k_en) ?? '').trim();
+
 const safeJson = <T,>(raw: unknown, fallback: T): T => {
   try {
     const v = JSON.parse(String(raw ?? ''));
@@ -103,6 +109,30 @@ const safeJson = <T,>(raw: unknown, fallback: T): T => {
 const truncate = (s: string, n: number): string => {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim();
   return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t;
+};
+
+/**
+ * 摘要用：优先在句号处收尾，避免 meta description 被硬切成「…可有效处理…」
+ * 这种半句话。找不到句子边界时退回到词/字边界，且不加省略号。
+ * 注意：这仅用于「没有手写 seo_desc」的兜底路径——手写 seo_desc 永远优先。
+ */
+const excerpt = (s: string, n: number): string => {
+  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+  if (t.length <= n) return t;
+  const window = t.slice(0, n);
+  // 1) 句号 / 感叹 / 问号 / 分号收尾（中英）
+  const sentence = window.match(/^[\s\S]*[。．.!?？；;](?=\s|$)/);
+  if (sentence && sentence[0].trim().length >= Math.floor(n * 0.4)) return sentence[0].trim();
+  // 2) 退回：最后一个空白或中日韩边界
+  let cut = window.length;
+  const lastSpace = window.lastIndexOf(' ');
+  if (lastSpace > n * 0.5) cut = lastSpace;
+  else {
+    for (let i = window.length - 1; i > n * 0.5; i--) {
+      if (/[\s\p{P}]/u.test(window[i]) ) { cut = i; break; }
+    }
+  }
+  return window.slice(0, cut).trim();
 };
 
 const absUrl = (base: string, path: unknown): string => {
@@ -236,7 +266,8 @@ function buildHead(
   const name = pick(row.name_cn, row.name_en, lang);
   const seoTitle = pick(row.seo_title_cn, row.seo_title_en, lang);
   const seoDesc = pick(row.seo_desc_cn, row.seo_desc_en, lang);
-  const autoDesc = truncate(pick(row.desc_cn, row.desc_en, lang), 160);
+  // 手写 seo_desc 优先；正文摘要只作兜底，且在句号处收尾，不留「…」半句
+  const autoDesc = excerpt(pick(row.desc_cn, row.desc_en, lang), 160);
   const title = seoTitle || (name ? `${name} | ${brand}` : brand);
   const description = seoDesc || autoDesc || fallbackDesc;
   const keywords = row.seo_keywords ?? '';
@@ -255,6 +286,8 @@ function buildHead(
     `<link rel="canonical" href="${attr(canonical)}" />`,
     `<link rel="alternate" hreflang="${lang}" href="${attr(canonical)}" />`,
     `<link rel="alternate" hreflang="${altLang}" href="${attr(altHref)}" />`,
+    // x-default 指向中文主版本（无 /en 前缀）：站点主语言，给未匹配语言的抓取器一个明确落点
+    `<link rel="alternate" hreflang="x-default" href="${attr(`${base}/equipment/${encodeURIComponent(row.id)}`)}" />`,
     `<meta property="og:type" content="product" />`,
     `<meta property="og:site_name" content="${attr(brand)}" />`,
     `<meta property="og:title" content="${attr(title)}" />`,
@@ -268,7 +301,19 @@ function buildHead(
     `<meta name="twitter:description" content="${attr(description)}" />`,
   ].filter(Boolean);
 
-  const product = {
+  // 页面上已经印出的「主要参数」表就是 PropertyValue 数据，直接映射进结构化数据，
+  // 不新增任何页面上没有的数值。
+  const specRows = safeJson<{ k_zh?: string; k_en?: string; v?: string }[]>(row.specs, []);
+  const additionalProperty = specRows
+    .map((s) => {
+      const key = clean(specKey(s, lang));
+      const val = String(s?.v ?? '').trim();
+      if (!key || !val) return null;
+      return { '@type': 'PropertyValue', name: key, value: val };
+    })
+    .filter(Boolean);
+
+  const product: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'Product',
     name,
@@ -278,7 +323,12 @@ function buildHead(
     url: canonical,
     image: images.slice(0, 5).map((i) => absUrl(base, i)),
     brand: { '@type': 'Brand', name: brand },
+    // manufacturer 与 brand 分开：B2B 采购方需要知道制造方是谁
+    manufacturer: { '@type': 'Organization', name: brand, url: base + (lang === 'en' ? '/en/about' : '/about') },
   };
+  if (additionalProperty.length) product.additionalProperty = additionalProperty;
+  // 注意：不输出 offers / aggregateRating / review。这是询盘制 B2B 目录，
+  // 没有公开价格也没有评价数据，凭空补会构成虚假结构化数据。
 
   const crumbs = {
     '@context': 'https://schema.org',
@@ -290,12 +340,24 @@ function buildHead(
     ],
   };
 
+  // 站点级实体锚点。此前全站没有任何 Organization 标记，品牌无法被引擎消歧。
+  const organization = {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    '@id': `${base}/#organization`,
+    name: brand,
+    alternateName: lang === 'zh' ? ['MINELINK EQUIPMENT', 'Minelink Equipment'] : ['矿联矿机'],
+    url: base + '/',
+    description: fallbackDesc,
+  };
+
   tags.push(
+    `<script type="application/ld+json">${jsonForScript(organization)}</script>`,
     `<script type="application/ld+json">${jsonForScript(product)}</script>`,
     `<script type="application/ld+json">${jsonForScript(crumbs)}</script>`
   );
 
-  return { title, head: tags.map((t) => '    ' + t).join('\n') };
+  return { title, head: tags.filter(Boolean).map((t) => '    ' + t).join('\n') };
 }
 
 function inject(
@@ -377,5 +439,267 @@ export async function prerenderEquipment(c: Ctx, slug: string, lang: Lang): Prom
     'Cache-Control': 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400',
     'Content-Language': lang === 'zh' ? 'zh-CN' : 'en',
     'X-Prerender': 'equipment',
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * 静态/营销页边缘预渲染
+ *
+ * 与设备详情页同一套 inject 机制，但内容源是 llms.ts 的 STATIC_PAGES
+ * （标题/描述/正文）加设备库的真实设备清单。此前这些路由直接回落到
+ * ASSETS 的 SPA 壳，导致首页、设备目录、方案、支持、关于、FAQ 在原始
+ * HTML 里正文为 0、标题全站同一个、无 canonical / hreflang / JSON-LD。
+ * ------------------------------------------------------------------ */
+
+type StaticListItem = {
+  id: string;
+  name_cn: string | null;
+  name_en: string | null;
+  category: string | null;
+  desc_cn: string | null;
+  desc_en: string | null;
+};
+
+const CATEGORY_ORDER = ['mobile', 'crushing', 'screening', 'washing', 'parts'] as const;
+
+const categoryLabel = (v: string | null, lang: Lang): string =>
+  (({
+    mobile: lang === 'zh' ? '移动设备' : 'Mobile Equipment',
+    crushing: lang === 'zh' ? '破碎设备' : 'Crushing Equipment',
+    screening: lang === 'zh' ? '筛分设备' : 'Screening Equipment',
+    washing: lang === 'zh' ? '洗砂与脱水设备' : 'Washing & Dewatering',
+    parts: lang === 'zh' ? '配件' : 'Wear Parts',
+  }) as Record<string, string>)[String(v ?? '')] ?? String(v ?? '');
+
+/** 标题形如「设备选型 | 矿联矿机」，H1 取竖线前的页面名；首页保留整句 */
+const pageHeading = (title: string, isHome: boolean): string => {
+  if (isHome) return title;
+  const i = title.indexOf('|');
+  return i > 0 ? title.slice(0, i).trim() : title;
+};
+
+/** 把 URL 路径规整成 STATIC_PAGES 的 key + 语言 */
+export function matchStaticPage(path: string): { key: string; lang: Lang } | null {
+  const lang: Lang = path === '/en' || path.startsWith('/en/') ? 'en' : 'zh';
+  let key = lang === 'en' ? path.slice(3) || '/' : path;
+  if (key.length > 1) key = key.replace(/\/+$/, '');
+  return Object.prototype.hasOwnProperty.call(STATIC_PAGES, key) ? { key, lang } : null;
+}
+
+function groupByCategory(rows: StaticListItem[]): { cat: string; items: StaticListItem[] }[] {
+  const map = new Map<string, StaticListItem[]>();
+  for (const r of rows) {
+    const k = String(r.category ?? 'other');
+    if (!map.has(k)) map.set(k, []);
+    map.get(k)!.push(r);
+  }
+  const ordered = [...map.entries()].sort((a, b) => {
+    const ia = CATEGORY_ORDER.indexOf(a[0] as (typeof CATEGORY_ORDER)[number]);
+    const ib = CATEGORY_ORDER.indexOf(b[0] as (typeof CATEGORY_ORDER)[number]);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  return ordered.map(([cat, items]) => ({ cat, items }));
+}
+
+function buildStaticBody(
+  key: string,
+  meta: StaticPageMeta,
+  lang: Lang,
+  base: string,
+  rows: StaticListItem[]
+): string {
+  const isHome = key === '/';
+  const prefix = lang === 'en' ? '/en' : '';
+  const h1 = pageHeading(lang === 'zh' ? meta.zhTitle : meta.enTitle, isHome);
+  const desc = lang === 'zh' ? meta.zhDesc : meta.enDesc;
+  const body = lang === 'zh' ? meta.zhBody : meta.enBody;
+
+  const li = (href: string, label: string, note?: string) =>
+    `            <li><a href="${attr(prefix + href)}">${esc(label)}</a>${note ? `<span class="item-note"> — ${esc(note)}</span>` : ''}</li>`;
+
+  // 首页 / 目录页：输出真实设备清单，这是站点的「产品地图」，此前完全不可抓取
+  let catalogHtml = '';
+  if (isHome || key === '/equipment') {
+    const groups = groupByCategory(rows);
+    const blocks = groups
+      .map((g) => {
+        const nameOf = (r: StaticListItem) => (lang === 'zh' ? r.name_cn : r.name_en) || r.id;
+        const noteOf = (r: StaticListItem) => excerpt(pick(r.desc_cn, r.desc_en, lang), 70);
+        const items = g.items.map((r) => li('/equipment/' + encodeURIComponent(r.id), nameOf(r), noteOf(r))).join('\n');
+        return `        <section class="catalog-group" id="cat-${attr(g.cat)}">
+          <h2>${esc(categoryLabel(g.cat, lang))}</h2>
+          <ul class="catalog-list">
+${items}
+          </ul>
+        </section>`;
+      })
+      .join('\n');
+    const heading = lang === 'zh' ? '设备目录' : 'Equipment Catalog';
+    catalogHtml = `\n      <section class="detail-section" id="catalog" aria-labelledby="catalog-title"><h2 id="catalog-title">${esc(heading)}</h2>${blocks}\n      </section>`;
+  }
+
+  // 支持中心：列出四个真实专题
+  let topicsHtml = '';
+  if (key === '/support') {
+    const topics = [
+      '/support/equipment-selection',
+      '/support/inspection-delivery',
+      '/support/after-sales',
+      '/support/spare-parts',
+    ];
+    const items = topics
+      .map((t) => {
+        const m = STATIC_PAGES[t];
+        const title = lang === 'zh' ? m.zhTitle : m.enTitle;
+        const note = lang === 'zh' ? m.zhDesc : m.enDesc;
+        return li(t, pageHeading(title, false), note);
+      })
+      .join('\n');
+    const heading = lang === 'zh' ? '支持专题' : 'Support Topics';
+    topicsHtml = `\n      <section class="detail-section" id="topics" aria-labelledby="topics-title"><h2 id="topics-title">${esc(heading)}</h2>\n        <ul class="catalog-list">\n${items}\n        </ul>\n      </section>`;
+  }
+
+  // 站内导航：让抓取器沿真实链接走
+  const navLabel = lang === 'zh' ? '相关页面' : 'Related Pages';
+  const navItems = [
+    li('/equipment', lang === 'zh' ? '设备中心' : 'Equipment Catalog'),
+    li('/solutions', lang === 'zh' ? '行业方案' : 'Industry Solutions'),
+    li('/support', lang === 'zh' ? '服务支持' : 'Support'),
+    li('/about', lang === 'zh' ? '关于我们' : 'About Us'),
+    li('/faq', lang === 'zh' ? '常见问题' : 'FAQ'),
+  ].join('\n');
+
+  return `\n      <main id="main-content" class="static-page" aria-labelledby="page-title"><div class="shell">
+        <h1 id="page-title">${esc(h1)}</h1>
+        <p class="desc">${esc(desc)}</p>
+        <p>${esc(body)}</p>${catalogHtml}${topicsHtml}
+        <nav class="detail-section" id="related" aria-labelledby="related-title"><h2 id="related-title">${esc(navLabel)}</h2>
+          <ul class="catalog-list">
+${navItems}
+          </ul>
+        </nav>
+      </div></main>`;
+}
+
+function buildStaticHead(
+  key: string,
+  meta: StaticPageMeta,
+  lang: Lang,
+  base: string,
+  brand: string,
+  ogImage = ''
+): { title: string; head: string } {
+  const isHome = key === '/';
+  const prefix = lang === 'en' ? '/en' : '';
+  const title = lang === 'zh' ? meta.zhTitle : meta.enTitle;
+  const description = lang === 'zh' ? meta.zhDesc : meta.enDesc;
+  const canonical = base + (prefix + (key === '/' ? '' : key) || '/');
+  const zhCanonical = base + (key === '/' ? '/' : key);
+  const enCanonical = base + '/en' + (key === '/' ? '' : key);
+  const altHref = lang === 'zh' ? enCanonical : zhCanonical;
+  const locale = lang === 'zh' ? 'zh_CN' : 'en_US';
+
+  const tags: string[] = [
+    `<meta name="description" content="${attr(description)}" />`,
+    `<link rel="canonical" href="${attr(canonical)}" />`,
+    `<link rel="alternate" hreflang="zh" href="${attr(zhCanonical)}" />`,
+    `<link rel="alternate" hreflang="en" href="${attr(enCanonical)}" />`,
+    `<link rel="alternate" hreflang="x-default" href="${attr(zhCanonical)}" />`,
+    `<meta property="og:type" content="${isHome ? 'website' : 'article'}" />`,
+    `<meta property="og:site_name" content="${attr(brand)}" />`,
+    `<meta property="og:title" content="${attr(title)}" />`,
+    `<meta property="og:description" content="${attr(description)}" />`,
+    `<meta property="og:url" content="${attr(canonical)}" />`,
+    `<meta property="og:locale" content="${attr(locale)}" />`,
+    ogImage ? `<meta property="og:image" content="${attr(ogImage)}" />` : '',
+    ogImage ? `<meta name="twitter:image" content="${attr(ogImage)}" />` : '',
+    `<meta name="twitter:card" content="${ogImage ? 'summary_large_image' : 'summary'}" />`,
+    `<meta name="twitter:title" content="${attr(title)}" />`,
+    `<meta name="twitter:description" content="${attr(description)}" />`,
+  ];
+
+  // 站点级实体锚点：此前全站没有任何 Organization 标记
+  const organization = {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    '@id': `${base}/#organization`,
+    name: brand,
+    alternateName: lang === 'zh' ? ['MINELINK EQUIPMENT', 'Minelink Equipment'] : ['矿联矿机'],
+    url: base + '/',
+    description: description,
+  };
+
+  const webpage = {
+    '@context': 'https://schema.org',
+    '@type': isHome ? 'WebSite' : 'WebPage',
+    '@id': canonical,
+    url: canonical,
+    name: title,
+    inLanguage: lang === 'zh' ? 'zh-CN' : 'en',
+    description,
+    ...(isHome
+      ? { publisher: { '@id': `${base}/#organization` } }
+      : { isPartOf: { '@id': `${base}/#website` }, about: { '@id': `${base}/#organization` } }),
+  };
+
+  // 目录页补 ItemList，让设备集合对结构化数据消费者可见
+  if (key === '/equipment') {
+    (webpage as Record<string, unknown>).mainEntity = { '@type': 'ItemList', name: title, numberOfItems: undefined };
+  }
+
+  tags.push(
+    `<script type="application/ld+json">${jsonForScript(organization)}</script>`,
+    `<script type="application/ld+json">${jsonForScript(webpage)}</script>`
+  );
+
+  return { title, head: tags.filter(Boolean).map((t) => '    ' + t).join('\n') };
+}
+
+export async function prerenderStaticPage(c: Ctx, path: string): Promise<Response | null> {
+  const matched = matchStaticPage(path);
+  if (!matched) return null;
+  if (c.req.query('_prerender') === '0') return null;
+
+  const { key, lang } = matched;
+  const meta = STATIC_PAGES[key];
+
+  const [settings, rows] = await Promise.all([
+    c.env.DB.prepare(
+      "SELECT key, value FROM site_settings WHERE key IN ('site_name_zh','site_name_en','site_description_zh','site_description_en')"
+    ).all<{ key: string; value: string }>(),
+    key === '/' || key === '/equipment'
+      ? c.env.DB.prepare(
+          'SELECT id, name_cn, name_en, category, desc_cn, desc_en FROM equipment WHERE published = 1 ORDER BY sort ASC, id ASC'
+        ).all<StaticListItem>()
+      : Promise.resolve({ results: [] as StaticListItem[] }),
+  ]);
+
+  const tpl = await getTemplate(c);
+  if (!tpl) return null;
+
+  const sm = new Map((settings.results ?? []).map((r) => [r.key, String(r.value ?? '')]));
+  const brand = (lang === 'zh' ? sm.get('site_name_zh') : sm.get('site_name_en')) || BRAND[lang];
+  const fallbackDesc = (lang === 'zh' ? sm.get('site_description_zh') : sm.get('site_description_en')) || '';
+  const base = siteUrl(c);
+
+  // 首页分享卡：直接复用模板里已经 preload 的 Hero 图，避免在两处各写一遍路径
+  const heroMatch = tpl.match(/<link[^>]+rel="preload"[^>]+href="([^"]+)"/i);
+  const heroImage = key === '/' && heroMatch ? absUrl(base, heroMatch[1]) : '';
+
+  const { title, head } = buildStaticHead(key, meta, lang, base, brand, heroImage);
+  const body = buildStaticBody(key, meta, lang, base, rows.results ?? []);
+
+  const html = inject(tpl, {
+    title,
+    head,
+    body,
+    data: { _static: key, _lang: lang, title, description: lang === 'zh' ? meta.zhDesc : meta.enDesc },
+    lang,
+  });
+
+  return c.html(html, 200, {
+    'Cache-Control': 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400',
+    'Content-Language': lang === 'zh' ? 'zh-CN' : 'en',
+    'X-Prerender': 'static',
   });
 }
